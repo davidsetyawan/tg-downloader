@@ -104,6 +104,30 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
                 cmd = dl._build_cmd(parse_message(url), Path("/w"))
                 self.assertNotIn("--range", cmd, url)
 
+    async def test_only_highlights_download_video_previews(self):
+        with tempfile.TemporaryDirectory() as t:
+            dl = Downloader(make_settings(Path(t), "ok"))
+            preview_options = [
+                "-o", "extractor.instagram.videos=false",
+                "-o", "extractor.instagram.previews=video",
+            ]
+            highlight = dl._build_cmd(
+                parse_message("https://www.instagram.com/stories/highlights/1789/"),
+                Path("/w"),
+            )
+            self.assertEqual(highlight[highlight.index("-o"):highlight.index("-o") + 4],
+                             preview_options)
+
+            for url in (
+                "https://www.instagram.com/p/ABC123/",
+                "https://www.instagram.com/stories/someone/",
+                "https://www.instagram.com/stories/someone/3456/",
+            ):
+                cmd = dl._build_cmd(parse_message(url), Path("/w"))
+                self.assertNotIn(preview_options[1], cmd, url)
+                self.assertNotIn(preview_options[3], cmd, url)
+
+
     async def test_errors(self):
         for mode, kind in (("fail", ErrorKind.AUTH), ("empty", ErrorKind.EMPTY)):
             with tempfile.TemporaryDirectory() as t:

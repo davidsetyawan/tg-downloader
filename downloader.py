@@ -183,6 +183,11 @@ class Downloader:
             "-f", FILENAME_FMT,
             "--write-metadata",
         ]
+        if link.kind is Kind.HIGHLIGHT:
+            cmd += [
+                "-o", "extractor.instagram.videos=false",
+                "-o", "extractor.instagram.previews=video",
+            ]
         cookies = self.s.cookies_dir / f"{link.platform.value}.txt"
         if cookies.is_file():
             cmd += ["--cookies", str(cookies)]

@@ -23,7 +23,8 @@ HELP = (
     "Send a Twitter/X or Instagram link:\n"
     "- post / reel / single story: media + caption + author + link\n"
     "- profile / stories / highlight: all media of that account, no item limit.\n"
-    "  Sent in albums of 10 as they download. Username link on the first album.\n\n"
+    "  Highlight videos are sent as preview images. Sent in albums of 10 as they download.\n"
+    "  Username link on the first album.\n\n"
     "/cancel stops your running downloads.\n/id shows your Telegram ID."
 )
 
