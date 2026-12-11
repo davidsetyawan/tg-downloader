@@ -11,7 +11,7 @@ from pathlib import Path
 
 from telegram import InputFile, InputMediaDocument, InputMediaPhoto, InputMediaVideo
 from telegram.constants import ChatAction, ParseMode
-from telegram.error import BadRequest, RetryAfter
+from telegram.error import BadRequest, NetworkError, RetryAfter
 
 from downloader import Job, Media
 from mediautil import shrink_video
@@ -98,7 +98,7 @@ class SendStats:
 
 
 async def _retry(fn, **kw):
-    for _ in range(3):
+    for attempt in range(3):
         try:
             return await fn(**kw)
         except RetryAfter as e:
@@ -106,6 +106,14 @@ async def _retry(fn, **kw):
             secs = ra.total_seconds() if hasattr(ra, "total_seconds") else float(ra)
             log.warning("flood control, sleeping %.0fs", secs)
             await asyncio.sleep(secs + 1)
+        except BadRequest:
+            raise
+        except NetworkError as e:
+            if attempt == 2:
+                raise
+            delay = 2 ** attempt
+            log.warning("Telegram network error (%s), retrying in %ds", e, delay)
+            await asyncio.sleep(delay)
     return await fn(**kw)
 
 

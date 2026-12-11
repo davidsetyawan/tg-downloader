@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -13,9 +14,9 @@ from downloader import DownloadError, Downloader, ErrorKind, classify_error, pos
 from linkparser import parse_message  # noqa: E402
 from bot import deliver_stream  # noqa: E402
 from downloader import Media  # noqa: E402
-from sender import ChatActionKeeper, _input_media, build_post_caption, send_items  # noqa: E402
+from sender import ChatActionKeeper, _input_media, _retry, build_post_caption, send_items  # noqa: E402
 from telegram import InputFile  # noqa: E402
-from telegram.error import BadRequest  # noqa: E402
+from telegram.error import BadRequest, NetworkError  # noqa: E402
 
 FAKE = """#!{py}
 import json, sys
@@ -236,6 +237,22 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             bot = FakeBot()
             await self._send(bot, ["photo"] * 11, Path(t))  # 10 + 1 (the 1 goes as a single message)
             self.assertEqual([c[0] for c in self._calls(bot)], ["send_media_group", "send_photo"])
+
+    async def test_sender_retries_transient_network_error(self):
+        calls = 0
+
+        async def send(**kw):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise NetworkError("connection reset")
+            return "sent"
+
+        with patch("sender.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            result = await _retry(send)
+        self.assertEqual(result, "sent")
+        self.assertEqual(calls, 2)
+        sleep.assert_awaited_once_with(1)
 
     async def test_bad_file_falls_back_to_document_album(self):
         class Picky(FakeBot):
