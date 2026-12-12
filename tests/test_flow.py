@@ -14,7 +14,7 @@ from downloader import DownloadError, Downloader, ErrorKind, classify_error, pos
 from linkparser import parse_message  # noqa: E402
 from bot import deliver_stream  # noqa: E402
 from downloader import Media  # noqa: E402
-from sender import ChatActionKeeper, _input_media, _retry, build_post_caption, send_items  # noqa: E402
+from sender import ChatActionKeeper, _input_media, _retry, _segments, build_post_caption, send_items  # noqa: E402
 from telegram import InputFile  # noqa: E402
 from telegram.error import BadRequest, NetworkError  # noqa: E402
 
@@ -237,6 +237,32 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             bot = FakeBot()
             await self._send(bot, ["photo"] * 11, Path(t))  # 10 + 1 (the 1 goes as a single message)
             self.assertEqual([c[0] for c in self._calls(bot)], ["send_media_group", "send_photo"])
+
+    async def test_request_entity_too_large_splits_album_without_retrying(self):
+        class LimitedBot(FakeBot):
+            async def send_media_group(self, **kw):
+                self.calls.append(("send_media_group", kw))
+                if len(kw["media"]) > 2:
+                    raise NetworkError("Request Entity Too Large")
+
+        with tempfile.TemporaryDirectory() as t:
+            bot = LimitedBot()
+            await self._send(bot, ["photo"] * 4, Path(t))
+            self.assertEqual(
+                [len(c[1]["media"]) for c in self._calls(bot)],
+                [4, 2, 2],
+            )
+
+    def test_segments_respect_aggregate_byte_budget(self):
+        with tempfile.TemporaryDirectory() as t:
+            items = []
+            for n, size in enumerate((16, 16, 8)):
+                path = Path(t) / f"{n}.jpg"
+                with path.open("wb") as f:
+                    f.truncate(size)
+                items.append(Media(path, "photo", str(n), {}))
+            segments = _segments(items, max_bytes=25)
+            self.assertEqual([[m.path.stat().st_size for m in seg] for seg in segments], [[16], [16, 8]])
 
     async def test_sender_retries_transient_network_error(self):
         calls = 0

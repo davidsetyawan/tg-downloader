@@ -22,6 +22,7 @@ CAPTION_LIMIT = 1024
 MESSAGE_LIMIT = 4096
 PHOTO_LIMIT = 10 * 1024 * 1024  # send_photo hard limit; bigger goes as document
 GROUP_SIZE = 10
+UPLOAD_REQUEST_MARGIN = 1024 * 1024
 TIMEOUTS = dict(read_timeout=180, write_timeout=180, connect_timeout=30, pool_timeout=30)
 
 
@@ -109,12 +110,17 @@ async def _retry(fn, **kw):
         except BadRequest:
             raise
         except NetworkError as e:
-            if attempt == 2:
+            if _is_entity_too_large(e) or attempt == 2:
                 raise
             delay = 2 ** attempt
             log.warning("Telegram network error (%s), retrying in %ds", e, delay)
             await asyncio.sleep(delay)
     return await fn(**kw)
+
+
+def _is_entity_too_large(error: Exception) -> bool:
+    message = str(error).casefold()
+    return "request entity too large" in message or "entity too large" in message or "413" in message
 
 
 def _dims(m: Media) -> dict:
@@ -142,12 +148,25 @@ async def prepare(items: list[Media], limit_bytes: int) -> tuple[list[Media], in
     return ready, skipped
 
 
-def _chunks(group: list[Media]) -> list[list[Media]]:
-    """Albums of 10 in order; the remainder is the last one (11 -> 10+1, 12 -> 10+2)."""
-    return [group[i:i + GROUP_SIZE] for i in range(0, len(group), GROUP_SIZE)]
+def _chunks(group: list[Media], max_bytes: int) -> list[list[Media]]:
+    """Chunk in order, respecting both Telegram's 10-item cap and request-size budget."""
+    chunks: list[list[Media]] = []
+    chunk: list[Media] = []
+    size = 0
+    for item in group:
+        item_size = item.path.stat().st_size
+        if chunk and (len(chunk) == GROUP_SIZE or size + item_size > max_bytes):
+            chunks.append(chunk)
+            chunk = []
+            size = 0
+        chunk.append(item)
+        size += item_size
+    if chunk:
+        chunks.append(chunk)
+    return chunks
 
 
-def _segments(items: list[Media]) -> list[list[Media]]:
+def _segments(items: list[Media], max_bytes: int) -> list[list[Media]]:
     """Everything goes into albums. Photos/videos/GIFs share one album (Telegram albums can't hold
     animations, so GIFs ride along as videos); documents can only be albumed with documents.
     Only a lone file is sent on its own."""
@@ -155,7 +174,7 @@ def _segments(items: list[Media]) -> list[list[Media]]:
         return [items]
     visual = [m for m in items if m.kind != "document"]
     docs = [m for m in items if m.kind == "document"]
-    return _chunks(visual) + _chunks(docs)
+    return _chunks(visual, max_bytes) + _chunks(docs, max_bytes)
 
 
 async def _send_single(bot, chat_id: int, m: Media, caption: str | None) -> None:
@@ -201,6 +220,13 @@ async def _send_album(bot, chat_id: int, seg: list[Media], caption: str | None, 
     await _retry(bot.send_media_group, chat_id=chat_id, media=media, **TIMEOUTS)
 
 
+async def _split_oversized_album(bot, chat_id: int, seg: list[Media], caption: str | None) -> None:
+    midpoint = len(seg) // 2
+    log.warning("album request too large; splitting %d files into smaller sends", len(seg))
+    await _send_segment(bot, chat_id, seg[:midpoint], caption)
+    await _send_segment(bot, chat_id, seg[midpoint:], None)
+
+
 async def _send_segment(bot, chat_id: int, seg: list[Media], caption: str | None) -> None:
     if len(seg) == 1:
         await _send_single(bot, chat_id, seg[0], caption)
@@ -209,7 +235,15 @@ async def _send_segment(bot, chat_id: int, seg: list[Media], caption: str | None
         await _send_album(bot, chat_id, seg, caption)
         return
     except BadRequest as e:
+        if _is_entity_too_large(e):
+            await _split_oversized_album(bot, chat_id, seg, caption)
+            return
         log.warning("album rejected (%s)", e)
+    except NetworkError as e:
+        if not _is_entity_too_large(e):
+            raise
+        await _split_oversized_album(bot, chat_id, seg, caption)
+        return
     if any(m.kind != "document" for m in seg):
         # one bad file (odd dimensions/codec) must not split the album: resend all as documents
         try:
@@ -233,7 +267,8 @@ async def send_items(
 ) -> SendStats:
     ready, skipped = await prepare(items, limit_bytes)
     stats = SendStats(skipped=skipped)
-    segs = _segments(ready)
+    album_limit = max(1, limit_bytes - UPLOAD_REQUEST_MARGIN)
+    segs = _segments(ready, album_limit)
     cap_idx = 0 if caption_on == "first" else len(segs) - 1
     for i, seg in enumerate(segs):
         if job.cancelled:
